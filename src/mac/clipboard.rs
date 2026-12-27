@@ -8,12 +8,17 @@ use objc2::rc::Retained;
 use objc2_app_kit::{
     NSBitmapImageFileType, NSBitmapImageRep, NSPasteboard, NSPasteboardContentsOptions,
     NSPasteboardTypeFileURL, NSPasteboardTypePNG, NSPasteboardTypeString, NSPasteboardTypeTIFF,
+    NSWorkspace,
 };
 use objc2_core_graphics::{
     CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
     CGPreflightPostEventAccess, CGRequestPostEventAccess,
 };
-use objc2_foundation::{NSData, NSDictionary, NSString, ns_string};
+use objc2_foundation::{
+    NSData, NSDictionary, NSNumber, NSOperatingSystemVersion, NSProcessInfo, NSString, NSURL,
+    ns_string,
+};
+use std::ffi::c_void;
 
 /// Agreed between password managers and clipboard apps, see nspasteboard.org.
 const CONCEALED: &str = "org.nspasteboard.ConcealedType";
@@ -162,18 +167,91 @@ fn image_content(data: &NSData, convert: bool) -> Option<Content> {
     })
 }
 
-/// Whether macOS lets us press keys (Accessibility permission).
-pub fn can_paste() -> bool {
-    CGPreflightPostEventAccess()
+#[link(name = "ApplicationServices", kind = "framework")]
+unsafe extern "C" {
+    static kAXTrustedCheckOptionPrompt: &'static NSString;
+    fn AXIsProcessTrusted() -> u8;
+    // NSString, NSDictionary and their CF counterparts are interchangeable.
+    fn AXIsProcessTrustedWithOptions(options: &NSDictionary<NSString, NSNumber>) -> u8;
+    fn AXUIElementCreateApplication(pid: libc::pid_t) -> *const c_void;
+    fn AXUIElementSetMessagingTimeout(element: *const c_void, seconds: f32) -> i32;
+    fn AXUIElementCopyAttributeValue(
+        element: *const c_void,
+        attribute: &NSString,
+        value: *mut *const c_void,
+    ) -> i32;
+    fn CFRelease(object: *const c_void);
 }
 
-/// Shows the system's permission prompt if it hasn't been answered.
+/// macOS 27.3 moved pressing keys out of Accessibility and into a list called
+/// System & App Protection Override, with its own rules.
+fn has_protection_override() -> bool {
+    NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(NSOperatingSystemVersion {
+        majorVersion: 27,
+        minorVersion: 3,
+        patchVersion: 0,
+    })
+}
+
+/// Whether macOS seems to let us press keys. Not certain on 27.3 and later,
+/// where it can depend on the app being pasted into.
+pub fn can_paste() -> bool {
+    CGPreflightPostEventAccess() || unsafe { AXIsProcessTrusted() != 0 }
+}
+
+/// Asks for permission. Depending on the macOS version this shows a prompt or
+/// only makes the app known to System Settings.
 pub fn ask_to_paste() {
-    CGRequestPostEventAccess();
+    if has_protection_override() {
+        CGRequestPostEventAccess();
+        return;
+    }
+    unsafe {
+        let options = NSDictionary::from_slices(
+            &[kAXTrustedCheckOptionPrompt],
+            &[&*NSNumber::new_bool(true)],
+        );
+        AXIsProcessTrustedWithOptions(&options);
+    }
+}
+
+/// Opens the right settings page. The address is the same on every version.
+pub fn open_paste_settings() {
+    let page =
+        ns_string!("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility");
+    if let Some(url) = NSURL::URLWithString(page) {
+        NSWorkspace::sharedWorkspace().openURL(&url);
+    }
+}
+
+/// If the user allowed us to control only certain apps, macOS 27.3 drops key
+/// presses without a word until the app in question has been approved. It asks
+/// for that approval when we inspect the app, so do so before pasting.
+fn request_access_to_front_app() {
+    let Some(app) = NSWorkspace::sharedWorkspace().frontmostApplication() else {
+        return;
+    };
+    unsafe {
+        let element = AXUIElementCreateApplication(app.processIdentifier());
+        if element.is_null() {
+            return;
+        }
+        // An app that hangs must not take us with it.
+        AXUIElementSetMessagingTimeout(element, 0.25);
+        let mut value = std::ptr::null();
+        AXUIElementCopyAttributeValue(element, ns_string!("AXFocusedUIElement"), &mut value);
+        if !value.is_null() {
+            CFRelease(value);
+        }
+        CFRelease(element);
+    }
 }
 
 /// Presses ⌘V in whichever app has focus.
 pub fn press_paste() {
+    if has_protection_override() {
+        request_access_to_front_app();
+    }
     /// Position of V on ANSI, ISO and AZERTY/QWERTZ keyboards alike.
     const KEY_V: u16 = 9;
     let source = CGEventSource::new(CGEventSourceStateID::CombinedSessionState);

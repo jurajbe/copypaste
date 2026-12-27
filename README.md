@@ -10,10 +10,18 @@ Needs [Rust](https://rustup.rs) and Apple's command line tools (`xcode-select --
 ./build.sh --install
 ```
 
-Then allow **CopyPaste** under System Settings → Privacy & Security → Accessibility. That
-permission is what lets it paste for you. Unless you sign with your own certificate
-(`CODESIGN_IDENTITY`), macOS asks for it again after each rebuild: remove the old entry from the
-list first if the switch seems to have no effect.
+Pasting for you needs a permission. If macOS doesn't ask, choose **Allow Pasting…** from the menu bar
+icon to open the right page of System Settings → Privacy & Security, and add CopyPaste with **+**:
+
+- **Before macOS 27.3**, under Accessibility.
+- **macOS 27.3 and later**, under System & App Protection Override. *Choose Apps* limits it to the apps
+  you pick, and macOS may ask again for each of them. *Override System Protections* works everywhere,
+  but also lets CopyPaste do far more than press ⌘V.
+
+Without it, picking an entry still copies it, and you press ⌘V yourself.
+
+Unless you sign with your own certificate (`CODESIGN_IDENTITY`), a rebuild counts as a new app: remove
+the old entry from the list and add it again.
 
 On recent macOS versions, also choose to always allow it if you're asked about pasting from other apps.
 

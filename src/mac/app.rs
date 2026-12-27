@@ -61,6 +61,7 @@ pub struct State {
     status_item: OnceCell<Retained<NSStatusItem>>,
     hotkeys: OnceCell<GlobalHotKeyManager>,
     hotkey: Cell<Option<(usize, HotKey)>>,
+    offered_settings: Cell<bool>,
 }
 
 thread_local! {
@@ -175,6 +176,13 @@ define_class!(
         #[unsafe(method(pressPaste:))]
         fn on_press_paste(&self, _: &NSTimer) {
             clipboard::press_paste();
+            // Afterwards, since System Settings takes the focus. Once is enough
+            // for someone who prefers to press ⌘V themselves.
+            let offered = &self.ivars().offered_settings;
+            if !clipboard::can_paste() && !offered.replace(true) {
+                clipboard::ask_to_paste();
+                clipboard::open_paste_settings();
+            }
         }
 
         #[unsafe(method(rowClicked:))]
@@ -196,6 +204,7 @@ define_class!(
         #[unsafe(method(allowPasting:))]
         fn on_allow_pasting(&self, _: Option<&AnyObject>) {
             clipboard::ask_to_paste();
+            clipboard::open_paste_settings();
         }
 
         #[unsafe(method(pickShortcut:))]
@@ -240,6 +249,7 @@ impl Controller {
             status_item: OnceCell::new(),
             hotkeys: OnceCell::new(),
             hotkey: Cell::new(None),
+            offered_settings: Cell::new(false),
         });
         unsafe { msg_send![super(this), init] }
     }
@@ -545,12 +555,9 @@ impl Controller {
         if !written {
             return;
         }
-        if clipboard::can_paste() {
-            self.timer(PASTE_DELAY_SECONDS, sel!(pressPaste:), false);
-        } else {
-            // It is on the clipboard, so ⌘V by hand works meanwhile.
-            clipboard::ask_to_paste();
-        }
+        // Try even when it looks forbidden, as the check can be wrong. If it
+        // fails, the entry is on the clipboard and ⌘V by hand works.
+        self.timer(PASTE_DELAY_SECONDS, sel!(pressPaste:), false);
     }
 
     // MARK: Menu
